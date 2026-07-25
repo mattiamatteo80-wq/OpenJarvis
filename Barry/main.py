@@ -273,103 +273,15 @@ def run_agent_turn(
 
 
 def main() -> None:
-    logger.info("Avvio di Barry AI OS (Agent Mode)...")
-    config = load_config()
-
-    llm = LLMEngine(config)
-    memory = MemoryManager(config["brain_path"])
-    tool_dispatch = _build_dispatch(memory)
-
-    indexed = memory.build_index()
-    logger.info("Memoria a lungo termine: %d note indicizzate.", indexed)
-
-    gui_input_queue: queue.Queue[str] = queue.Queue()
-
-    def on_gui_send(text: str) -> None:
-        gui_input_queue.put(text)
-
-    def on_gui_open() -> None:
-        pass
-
-    def on_gui_status() -> str:
-        return f"Barry attivo | {indexed} note | Modello: {llm.model}"
-
-    def on_gui_quit() -> None:
-        gui_input_queue.put("/quit")
-
-    tray = TrayController(
-        on_open_chat=on_gui_open,
-        on_show_status=on_gui_status,
-        on_quit=on_gui_quit,
-        on_send=on_gui_send,
-    )
-    tray.start()
-
+    logger.info("Avvio di Barry AI OS in modalità API Server...")
+    import uvicorn
+    # Avvia direttamente il server FastAPI per il collegamento con il frontend React
     print("\n" + "=" * 50)
-    print("BARRY — AI Operating System (AGENT MODE + TRAY)")
-    print(f"Comandi di sistema: {COMMANDS_HELP}")
-    aliases_by_model: dict[str, list[str]] = {}
-    for alias in SPECIALIZED_AGENTS:
-        model = llm.specialized_models.get(alias, "?")
-        aliases_by_model.setdefault(model, []).append(f"/{alias}")
-    agents_line = "  ".join(
-        f"{','.join(a)} → {m}" for m, a in aliases_by_model.items()
-    )
-    print(f"Orchestrator: {llm.model}  |  Agenti: {agents_line}")
-    print(f"Memoria: {indexed} note indicizzate (BM25)")
-    print("Strumenti: web, file, PDF, Python, sistema.")
-    print("GUI: System Tray + Chat Window attive.")
-    print("Parla con Barry in italiano dalla chat window.")
+    print("BARRY — AI Operating System (SERVER MODE)")
+    print("Server attivo su http://127.0.0.1:8000")
+    print("Collegamento con frontend React (Holo Brain Command) configurato.")
     print("=" * 50 + "\n")
-
-    def output_cb(text: str) -> None:
-        tray.append_output(text)
-
-    def toast_cb(title: str, msg: str) -> None:
-        show_toast(title, msg)
-
-    while True:
-        try:
-            user_input = gui_input_queue.get()
-
-            if not user_input:
-                continue
-
-            if user_input.lower() == '/quit':
-                _output("Barry: Arrivederci. Memoria salvata.", output_cb)
-                break
-
-            elif user_input.lower() == '/clear':
-                _output("Barry: Contesto della sessione cancellato.", output_cb)
-                continue
-
-            elif user_input.lower() == '/brain':
-                _output("\n--- SECONDO CERVELLO ---", output_cb)
-                _output(f"CONTESTO: {memory.load_context()}", output_cb)
-                _output(f"REGOLE: {memory.load_rules()}", output_cb)
-                _output(f"NOTE INDICIZZATE: {memory.index_size}", output_cb)
-                _output("------------------------\n", output_cb)
-                continue
-
-            elif user_input.lower() == '/rebuild':
-                count = memory.build_index()
-                _output(f"Barry: Indice memoria ricostruito. {count} note indicizzate.", output_cb)
-                continue
-
-            elif handle_slash_command(llm, user_input, output_cb):
-                continue
-
-            else:
-                run_agent_turn(llm, user_input, memory, tool_dispatch, output_cb, toast_cb)
-
-        except KeyboardInterrupt:
-            print("\nBarry: Interruzione rilevata. Arrivederci.")
-            break
-        except Exception as e:
-            logger.error("Errore imprevisto nel loop principale: %s", e)
-            print("Barry: Si è verificato un errore. Controlla i log.")
-
-    tray.stop()
+    uvicorn.run("api.server:app", host="127.0.0.1", port=8000, reload=False)
 
 
 if __name__ == "__main__":
