@@ -112,16 +112,49 @@ async def chat(request: dict):
         "get_system_info": lambda args: get_system_info(),
     }
 
+    import queue
+    import threading
+    import asyncio
+
     async def generate():
+        token_queue = queue.Queue()
+
+        def token_callback(token: str) -> None:
+            token_queue.put(token)
+
         try:
             retrieved_context = memory.search_notes(message)
 
-            first = llm.ask(
-                message,
-                stream=True,
-                retrieved_context=retrieved_context,
-                agent_mode=True,
-            )
+            def run_first_ask():
+                try:
+                    res = llm.ask(
+                        message,
+                        stream=True,
+                        retrieved_context=retrieved_context,
+                        agent_mode=True,
+                        callback=token_callback,
+                    )
+                    token_queue.put(res)
+                except Exception as e:
+                    token_queue.put(e)
+
+            thread1 = threading.Thread(target=run_first_ask, daemon=True)
+            thread1.start()
+
+            first = None
+            while True:
+                try:
+                    item = token_queue.get_nowait()
+                except queue.Empty:
+                    await asyncio.sleep(0.01)
+                    continue
+
+                if isinstance(item, Exception):
+                    raise item
+                if isinstance(item, dict):
+                    first = item
+                    break
+                yield f"data: {item}\n\n"
 
             delegate = llm.extract_delegate(first.get("content", ""))
             if delegate is not None:
@@ -130,9 +163,6 @@ async def chat(request: dict):
 
             tool_calls = first.get("tool_calls") or []
             if not tool_calls:
-                text = first.get("content", "")
-                if text:
-                    yield f"data: {text}\n\n"
                 return
 
             observations = []
@@ -151,16 +181,41 @@ async def chat(request: dict):
                 obs_text = "\n\n".join(observations)
                 yield f"data: [Osservazione: {obs_text[:500]}...]\n\n"
 
-                final = llm.ask_with_observation(
-                    original_prompt=message,
-                    observation=obs_text,
-                    retrieved_context=retrieved_context,
-                    stream=True,
-                    agent_mode=True,
-                )
-                final_text = final.get("content", "")
-                if final_text:
-                    yield f"data: {final_text}\n\n"
+                while not token_queue.empty():
+                    try:
+                        token_queue.get_nowait()
+                    except queue.Empty:
+                        break
+
+                def run_final_ask():
+                    try:
+                        res = llm.ask_with_observation(
+                            original_prompt=message,
+                            observation=obs_text,
+                            retrieved_context=retrieved_context,
+                            stream=True,
+                            agent_mode=True,
+                            callback=token_callback,
+                        )
+                        token_queue.put(res)
+                    except Exception as e:
+                        token_queue.put(e)
+
+                thread2 = threading.Thread(target=run_final_ask, daemon=True)
+                thread2.start()
+
+                while True:
+                    try:
+                        item = token_queue.get_nowait()
+                    except queue.Empty:
+                        await asyncio.sleep(0.01)
+                        continue
+
+                    if isinstance(item, Exception):
+                        raise item
+                    if isinstance(item, dict):
+                        break
+                    yield f"data: {item}\n\n"
 
         except Exception as e:
             logger.error("Errore durante chat: %s", e)
